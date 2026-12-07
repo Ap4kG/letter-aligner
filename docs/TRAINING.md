@@ -50,6 +50,15 @@ uv run python scripts/make_sp_segments.py \
 
 Скрипт вырезает каждую lead-строку с отступами 0.2 с и пишет манифест с текстом и путём к WAV. Background-строки в обучение не идут.
 
+Если песен много и для всех уже есть матчинг Spotify → Spicy, нарезать можно одной командой. Она параллелит ffmpeg, пропускает готовые песни по манифесту рядом с WAV и собирает общий манифест:
+
+```bash
+uv run python scripts/build_library_segments.py \
+  --manifest data/songs/library.jsonl --workers 4
+```
+
+`library.jsonl` — по строке на песню: `{"song_audio": "C:/music/song.flac"}`, матчинг берётся из `data/sp_lyrics/index.json`.
+
 Смешать TTS и песни:
 
 ```bash
@@ -75,6 +84,7 @@ uv run python -m letter_aligner train \
 - `--init` — старт из готовой модели; без него обучение с нуля.
 - `--epochs`, `--lr` — при дообучении обычно 3–6 эпох и lr 1e-4.
 - `--threads` — потоки PyTorch, `--workers` — процессы подготовки признаков.
+- `--device cuda` — если установлен CUDA-вариант torch; `auto` выберет GPU сам.
 - На CPU 10 тысяч фраз — примерно 6 минут на эпоху на i3-12100F.
 - Лучшая модель по validation CER сохраняется в `out-dir/base.pt`, последняя — в `last.pt`.
 
@@ -93,6 +103,16 @@ uv run python -m letter_aligner eval-songs \
 ```bash
 uv run python scripts/eval_sp_syllables.py --help
 ```
+
+Замер с построчными окнами — так же, как строки выравнивает сервер и аддон:
+
+```bash
+uv run python scripts/eval_library.py \
+  --manifest data/songs/holdout.jsonl \
+  --model checkpoints/gpu_base.pt --out holdout.txt
+```
+
+Скрипт берёт окна строк из Spicy Lyrics и считает ошибку начала слога по каждой песне и суммарно. Отложите 3–5 песен в отдельный манифест и не включайте их в обучение: только так видно, что модель выучила, а не запомнила.
 
 ## Практика
 
