@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Буква в букву</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Буква в букву</h1>
+      <p class="tagline">Своя CTC-модель расставляет время каждой буквы</p>
+    </div>
+    <a class="ghost-link" href="/api/status" target="_blank" rel="noreferrer">Статус модели</a>
+  </header>
+
+  <main>
+    <section class="panel source">
+      <h2>Материал</h2>
+      <form id="form">
+        <label class="drop" id="drop">
+          <input type="file" id="audio" accept="audio/*,video/mp4,.m4a,.flac,.ogg,.opus">
+          <span class="drop-title" id="file-label">Аудиофайл</span>
+          <span class="drop-note" id="file-note">Перетащите сюда или нажмите, чтобы выбрать</span>
+        </label>
+
+        <label class="field">
+          <span class="field-label">Текст песни</span>
+          <textarea id="lyrics" spellcheck="false" placeholder="[L] Строка первого исполнителя
+[R] Строка второго
+[BG] Бэк-вокал
+[Припев] Служебные теги можно не убирать"></textarea>
+        </label>
+
+        <p class="hint">Теги в начале строки: <code>[L]</code> и <code>[R]</code> — стороны, <code>[BG]</code> — бэк-вокал. Остальные <code>[теги]</code> игнорируются.</p>
+        <button class="primary" id="run" type="submit">Выровнять</button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section class="panel player">
+      <div class="transport">
+        <button class="play" id="play" type="button" aria-label="Играть" disabled>
+          <svg id="icon-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <svg id="icon-pause" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+        </button>
+        <div class="clock"><span id="cur">0:00</span><span class="sep">/</span><span id="dur">0:00</span></div>
+        <input class="seek" id="seek" type="range" min="0" max="1000" value="0" aria-label="Позиция" disabled>
+      </div>
+      <div class="lyrics" id="lyrics-view">
+        <p class="empty">Загрузите аудио и текст, затем нажмите «Выровнять».</p>
+      </div>
+    </section>
+  </main>
+
+  <audio id="audio-el" preload="metadata"></audio>
+  <script src="app.js"></script>
+</body>
+</html>

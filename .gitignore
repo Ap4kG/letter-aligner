@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+data/
+checkpoints/*
+!checkpoints/gpu_base.pt
+*.mp3
+*.flac
+*.wav
+*.m4a
+*.ogg
+*.opus
+*.tar
+*.tgz
+*.zip
