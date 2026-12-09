@@ -92,7 +92,8 @@ def train(args: argparse.Namespace) -> None:
     if device.type == "cpu":
         torch.set_num_threads(args.threads)
     else:
-        torch.backends.cudnn.benchmark = True
+        # Batch shapes differ every step, so cudnn re-tunes on each new shape.
+        torch.backends.cudnn.benchmark = False
     print(f"device: {device}")
     torch.manual_seed(1337)
     random.seed(1337)
