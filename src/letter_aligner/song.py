@@ -17,7 +17,9 @@ from .align import FRAME_SEC, align_text_from_log_probs, compute_log_probs
 
 TAG_RE = re.compile(r"^\s*\[([^\]]{1,24})\]\s*")
 MAX_BG_WINDOW = 12.0
-ANCHOR_PAD = 0.5
+# The model spreads the line over the whole anchored window, so a wide pad
+# skews every syllable after the first one late by the pad's share.
+ANCHOR_PAD = 0.1
 MAX_ANCHOR_PAD = 2.0
 MAX_START_SNAP = 0.4
 
