@@ -9,7 +9,11 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch.utils.data import Dataset
-from tqdm import tqdm
+try:
+    from tqdm import tqdm
+except ImportError:  # optional: progress bars are not needed for alignment
+    def tqdm(iterable=None, *args, **kwargs):
+        return iterable
 
 from . import audio
 from .text import normalize_and_encode
