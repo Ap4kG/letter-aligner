@@ -12,7 +12,21 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
-from tqdm import tqdm
+try:
+    from tqdm import tqdm
+except ImportError:  # optional: training still works without progress bars
+    class tqdm:
+        def __init__(self, iterable=None, *args, **kwargs):
+            self.iterable = iterable
+
+        def __iter__(self):
+            return iter(self.iterable)
+
+        def set_postfix(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            pass
 
 from .dataset import collate, make_batches, prepare_features, read_manifest
 from .model import build_model, load_checkpoint, save_checkpoint
