@@ -5,6 +5,16 @@ __pycache__/
 data/
 checkpoints/*
 !checkpoints/gpu_base.pt
+build/
+dist/
+release/
+*.spec.bak
+ffmpeg-dl/
+ffmpeg.zip
+ffmpeg-path.txt
+.pytest_cache/
+.DS_Store
+Thumbs.db
 *.mp3
 *.flac
 *.wav

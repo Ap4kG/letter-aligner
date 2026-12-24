@@ -1,6 +1,6 @@
 [project]
 name = "letter-aligner"
-version = "1.0.0"
+version = "1.2.0"
 description = "Character-level CTC forced alignment for letter-by-letter lyric sync (Russian/English)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -19,6 +19,12 @@ train = [
     "soxr>=1.2.0",
     "tqdm>=4.66",
 ]
+build = [
+    "pyinstaller>=6.10",
+]
+
+[project.scripts]
+letter-aligner = "letter_aligner.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
