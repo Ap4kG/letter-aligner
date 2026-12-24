@@ -13,7 +13,15 @@ from pathlib import Path
 
 import numpy as np
 
-from .align import FRAME_SEC, align_text_from_log_probs, compute_log_probs
+from .align import (
+    FRAME_SEC,
+    align_text_from_log_probs,
+    compute_log_probs,
+    ctc_forced_align,
+    fill_short_gaps,
+    min_frames,
+)
+from .text import CHAR_TO_IDX, normalize, normalize_and_encode
 
 TAG_RE = re.compile(r"^\s*\[([^\]]{1,24})\]\s*")
 MAX_BG_WINDOW = 12.0
@@ -97,7 +105,7 @@ def align_lines_anchored(
         while pad <= MAX_ANCHOR_PAD:
             f0 = max(0, int(max(0.0, start - pad) / FRAME_SEC))
             f1 = min(log_probs.shape[0], int(min(duration, end + pad) / FRAME_SEC))
-            if f1 - f0 >= len(line_text) + 1:
+            if f1 - f0 >= min_frames(normalize_and_encode(line_text)):
                 try:
                     times, conf, _ = align_text_from_log_probs(
                         log_probs[f0:f1], line_text, frame_offset=f0
@@ -110,22 +118,81 @@ def align_lines_anchored(
         if aligned is None:
             return 0.0, False
         times, conf = aligned
-        # The acoustic model tends to emit the first letter slightly before
-        # the sung onset.  The line anchor is the best local truth: if the
-        # model started early, move the whole line up to the anchor.
+        # The line anchor is the best local truth for the sung onset (when
+        # the window comes from lyric timings it marks the first syllable).
+        # The model may start slightly before or after it; within
+        # MAX_START_SNAP move the whole line so the first letter starts at the
+        # anchor.  Larger gaps are left alone in case the window is coarse.
         first = next((t[0] for t in times if t is not None), None)
-        if first is not None and first < start:
-            shift = min(start - first, MAX_START_SNAP)
-            for t in times:
-                if t is not None:
-                    t[0] = round(t[0] + shift, 3)
-                    t[1] = round(t[1] + shift, 3)
+        if first is not None:
+            diff = start - first
+            if abs(diff) <= MAX_START_SNAP:
+                for t in times:
+                    if t is not None:
+                        t[0] = round(t[0] + diff, 3)
+                        t[1] = round(t[1] + diff, 3)
+            elif diff > 0:
+                shift = MAX_START_SNAP
+                for t in times:
+                    if t is not None:
+                        t[0] = round(t[0] + shift, 3)
+                        t[1] = round(t[1] + shift, 3)
         lines[line_index]["times"] = times
         confidences.append(conf)
     return (sum(confidences) / max(1, len(confidences))), True
 
 
-def align_song(audio_path: Path, text: str, model, device, windows: list | None = None) -> dict:
+def align_lines_global(log_probs, lines: list[dict], lead_idx: list[int]) -> float:
+    """Align all lead lines in one CTC pass and map char times back per line.
+
+    Lines are split into per-line times by normalized-char ownership instead
+    of slicing the joined text by raw line lengths: punctuation-only lines,
+    stray whitespace or tags would otherwise shift every following line.
+    """
+    ids: list[int] = []
+    owners: list[tuple[int, int] | None] = []
+    for i in lead_idx:
+        norm, src = normalize(lines[i]["text"])
+        if norm and ids:
+            ids.append(CHAR_TO_IDX[" "])
+            owners.append(None)
+        for ch, orig in zip(norm, src):
+            ids.append(CHAR_TO_IDX[ch])
+            owners.append((i, orig))
+
+    times_by_line = {i: [None] * len(lines[i]["text"]) for i in lead_idx}
+    if not ids:
+        for i in lead_idx:
+            lines[i]["times"] = times_by_line[i]
+        return 0.0
+
+    need = min_frames(ids)
+    if log_probs.shape[0] < need:
+        raise ValueError(
+            f"audio is too short for this text: "
+            f"{log_probs.shape[0]} frames vs {need} needed"
+        )
+    spans, confidence = ctc_forced_align(log_probs, ids)
+    starts = spans[:, 0] * FRAME_SEC
+    ends = spans[:, 1] * FRAME_SEC
+    for j, owner in enumerate(owners):
+        if owner is None:
+            continue
+        i, orig = owner
+        times_by_line[i][orig] = [round(float(starts[j]), 3), round(float(ends[j]), 3)]
+    for i in lead_idx:
+        lines[i]["times"] = times_by_line[i]
+    return confidence
+
+
+def align_song(
+    audio_path: Path,
+    text: str,
+    model,
+    device,
+    windows: list | None = None,
+    precomputed: tuple[np.ndarray, float] | None = None,
+) -> dict:
     lines = parse_lines(text)
     if not lines:
         raise ValueError("no lines to align")
@@ -136,17 +203,15 @@ def align_song(audio_path: Path, text: str, model, device, windows: list | None 
             line["bg"] = False
         lead_idx = list(range(len(lines)))
 
-    log_probs, duration = compute_log_probs(audio_path, model, device)
+    if precomputed is None:
+        log_probs, duration = compute_log_probs(audio_path, model, device)
+    else:
+        # (log_probs, duration) already computed for this audio (e.g. served
+        # from the server's cache); skip decoding and the model pass.
+        log_probs, duration = precomputed
     confidence, anchored = align_lines_anchored(log_probs, duration, lines, lead_idx, windows or [])
     if not anchored:
-        combined = "\n".join(lines[i]["text"] for i in lead_idx)
-        combined_times, confidence, _ = align_text_from_log_probs(log_probs, combined)
-        offset = 0
-        for i in lead_idx:
-            line_text = lines[i]["text"]
-            line_times = combined_times[offset : offset + len(line_text)]
-            lines[i]["times"] = line_times
-            offset += len(line_text) + 1  # separator newline
+        confidence = align_lines_global(log_probs, lines, lead_idx)
 
     lead_spans = {i: line_span(lines[i]["times"]) for i in lead_idx}
 
@@ -186,6 +251,7 @@ def align_song(audio_path: Path, text: str, model, device, windows: list | None 
                 line["times"] = [None] * len(line["text"])
             span = line_span(line["times"])
 
+        fill_short_gaps(line["times"])
         if span:
             line["t0"], line["t1"] = round(span[0], 3), round(span[1], 3)
         else:

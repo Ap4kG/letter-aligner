@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -18,12 +21,38 @@ FMAX = 7800.0
 MODEL_HOP = HOP * 2  # conv stride 2 -> 20 ms per model frame
 
 
+def ffmpeg_binary() -> str:
+    """Find ffmpeg: env override, PATH, then the copy bundled with the app."""
+    env = os.environ.get("LETTER_FFMPEG", "").strip()
+    if env:
+        return env
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    candidates: list[Path] = []
+    roots = [Path.cwd()]
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        roots.insert(0, Path(sys._MEIPASS))
+        roots.insert(0, Path(sys.executable).resolve().parent)
+    resource = os.environ.get("LETTER_RESOURCE_DIR")
+    if resource:
+        roots.insert(0, Path(resource))
+    for root in roots:
+        candidates += [root / "bin" / exe, root / exe]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return "ffmpeg"
+
+
 def decode_audio(src: Path, dst: Path, sr: int = SAMPLE_RATE) -> None:
     """Decode any format ffmpeg understands into 16-bit mono wav."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
-            "ffmpeg", "-y", "-loglevel", "error",
+            ffmpeg_binary(), "-y", "-loglevel", "error",
             "-i", str(src),
             "-ac", "1", "-ar", str(sr), "-sample_fmt", "s16",
             str(dst),

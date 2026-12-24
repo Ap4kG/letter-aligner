@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import torch
 from torch import nn
 
@@ -73,3 +75,38 @@ def load_checkpoint(path, device: torch.device) -> tuple[CharCTC, dict]:
     model.to(device)
     model.eval()
     return model, ckpt
+
+
+class EnsembleModel(nn.Module):
+    """Average log-probabilities of several same-vocabulary CTC models."""
+
+    def __init__(self, models: list[CharCTC], mode: str = "logp"):
+        super().__init__()
+        if not models:
+            raise ValueError("empty model ensemble")
+        self.models = nn.ModuleList(models)
+        self.mode = mode
+
+    def forward(self, x: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+        outs = [m(x, lengths) for m in self.models]
+        if self.mode == "prob":
+            probs = torch.stack([o.exp() for o in outs], dim=0).mean(dim=0)
+            return torch.log(probs.clamp_min(1e-12))
+        return torch.stack(outs, dim=0).mean(dim=0)
+
+    def output_lengths(self, lengths: torch.Tensor) -> torch.Tensor:
+        return self.models[0].output_lengths(lengths)
+
+
+def load_models(paths, device: torch.device):
+    """Load one model or an ensemble (list of checkpoint paths)."""
+    paths = list(paths)
+    if len(paths) == 1:
+        model, _ = load_checkpoint(paths[0], device)
+        return model
+    models = []
+    for path in paths:
+        model, _ = load_checkpoint(path, device)
+        models.append(model)
+    mode = os.environ.get("LETTER_ENSEMBLE_MODE", "logp").lower()
+    return EnsembleModel(models, mode="prob" if mode == "prob" else "logp")

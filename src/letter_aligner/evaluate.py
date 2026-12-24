@@ -28,7 +28,29 @@ def load_rows(path: Path) -> dict[str, list[dict]]:
     return songs
 
 
-def evaluate(manifest: Path, model_path: Path, limit: int | None) -> None:
+def resolve_audio_path(raw: str, audio_dir: Path | None) -> Path | None:
+    """Find the real audio file for a manifest path, tolerating moved files.
+
+    Manifests made on another machine keep absolute paths like
+    ``C:\\Users\\...\\song.flac``; on Linux the file can still be found by its
+    basename inside ``--audio-dir``.
+    """
+    posix = raw.replace("\\", "/")
+    candidates = [Path(posix)]
+    if audio_dir is not None:
+        candidates.append(Path(audio_dir) / Path(posix).name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def evaluate(
+    manifest: Path,
+    model_path: Path,
+    limit: int | None,
+    audio_dir: Path | None = None,
+) -> None:
     songs = load_rows(manifest)
     items = list(songs.items())
     if limit:
@@ -38,9 +60,13 @@ def evaluate(manifest: Path, model_path: Path, limit: int | None) -> None:
 
     all_errors: list[float] = []
     for audio_path, rows in items:
+        audio_file = resolve_audio_path(audio_path, audio_dir)
+        if audio_file is None:
+            print(f"skip {audio_path}: audio file not found (use --audio-dir)")
+            continue
         text = "\n".join(row["text"] for row in rows)
         try:
-            result = align_song(Path(audio_path), text, model, device)
+            result = align_song(audio_file, text, model, device)
         except Exception as exc:  # noqa: BLE001 - keep evaluating other songs
             print(f"skip {audio_path}: {exc}")
             continue
@@ -54,7 +80,7 @@ def evaluate(manifest: Path, model_path: Path, limit: int | None) -> None:
         errors_np = np.asarray(errors)
         abs_np = np.abs(errors_np)
         all_errors.extend(abs_np.tolist())
-        name = Path(audio_path).name
+        name = audio_file.name
         print(
             f"{name[:50]:50s} lines={len(errors):3d} "
             f"median={np.median(abs_np):.2f}s "
@@ -77,8 +103,18 @@ def main(argv=None) -> None:
     parser.add_argument("--manifest", default="data/songs/manifest.jsonl")
     parser.add_argument("--model", default="checkpoints/base.pt")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument(
+        "--audio-dir",
+        default=None,
+        help="folder to look up audio files by basename when manifest paths are not local",
+    )
     args = parser.parse_args(argv)
-    evaluate(Path(args.manifest), Path(args.model), args.limit)
+    evaluate(
+        Path(args.manifest),
+        Path(args.model),
+        args.limit,
+        Path(args.audio_dir) if args.audio_dir else None,
+    )
 
 
 if __name__ == "__main__":

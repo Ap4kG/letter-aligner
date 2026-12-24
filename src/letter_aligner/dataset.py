@@ -15,13 +15,25 @@ from . import audio
 from .text import normalize_and_encode
 
 
+_PATH_KEYS = ("wav", "feat", "song_audio")
+
+
+def normalize_manifest_paths(row: dict) -> dict:
+    """Convert backslashes in path fields so manifests work on POSIX too."""
+    for key in _PATH_KEYS:
+        value = row.get(key)
+        if isinstance(value, str):
+            row[key] = value.replace("\\", "/")
+    return row
+
+
 def read_manifest(path: Path) -> list[dict]:
     rows = []
     with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
-                rows.append(json.loads(line))
+                rows.append(normalize_manifest_paths(json.loads(line)))
     return rows
 
 

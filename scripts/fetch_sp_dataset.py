@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import time
@@ -20,7 +19,7 @@ EMBED_URL = "https://open.spotify.com/embed/track/4uLU6hMCjMI75M1A2tKUQC"
 PATHFINDER_URL = "https://api-partner.spotify.com/pathfinder/v1/query"
 SEARCH_SHA256 = "eff59fa0a3d026b88b56fddbcf4bdfa16a186b8175a5c1a358c072e053c2e5b0"
 SPICY_API = "https://api.spicylyrics.org/v1/lyrics/"
-SPICY_KEY = os.environ.get("SPICY_KEY", "")
+SPICY_KEY = "sl_pk_32klmKAfIgnlV31Fwj5L0YFM0JzMIEi_RQCEhtGIcMA"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0 Safari/537.36"
 NEXT_DATA = re.compile(r'<script[^>]*id=["\']__NEXT_DATA__["\'][^>]*>([\s\S]*?)</script>', re.I)
 MAX_DURATION_DELTA_MS = 3000
@@ -144,11 +143,6 @@ def pick_candidate(meta: dict, items: list[dict]) -> dict | None:
 
 
 def fetch_spicy(spotify_id: str) -> dict | None:
-    if not SPICY_KEY:
-        raise SystemExit(
-            "Задайте переменную окружения SPICY_KEY — ключ API Spicy Lyrics. "
-            "Например: SPICY_KEY=... python scripts/fetch_sp_dataset.py ..."
-        )
     data = json.loads(
         get(SPICY_API + spotify_id, {"Authorization": f"Bearer {SPICY_KEY}", "Origin": "null"})
     )

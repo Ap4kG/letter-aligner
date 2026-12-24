@@ -1,0 +1,249 @@
+name: Build installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия релиза без v (например 1.2.0)"
+        required: true
+        default: "1.2.0"
+      publish:
+        description: "Создать GitHub Release с установщиками"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-installers-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  FFMPEG_WIN_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+  FFMPEG_LINUX_URL: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+
+jobs:
+  linux:
+    name: Linux bundle + installer
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[build]"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Download static ffmpeg
+        run: |
+          mkdir -p /tmp/ffmpeg
+          curl -fL --retry 3 -o /tmp/ffmpeg.tar.xz "$FFMPEG_LINUX_URL"
+          tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1
+          /tmp/ffmpeg/bin/ffmpeg -version | head -n 1
+
+      - name: Build standalone bundle (PyInstaller)
+        run: pyinstaller --noconfirm --clean packaging/letter-aligner.spec
+
+      - name: Add bundled ffmpeg
+        run: |
+          mkdir -p dist/letter-aligner/_internal/bin
+          cp /tmp/ffmpeg/bin/ffmpeg dist/letter-aligner/_internal/bin/ffmpeg
+          chmod +x dist/letter-aligner/_internal/bin/ffmpeg
+          if [ -f /tmp/ffmpeg/LICENSE.txt ]; then
+            cp /tmp/ffmpeg/LICENSE.txt dist/letter-aligner/_internal/bin/FFMPEG-LICENSE.txt
+          fi
+          ls -lh dist/letter-aligner/_internal/bin
+
+      - name: Smoke test frozen bundle
+        run: |
+          ./dist/letter-aligner/letter-aligner --version
+          export LETTER_DATA_DIR="$RUNNER_TEMP/letter-data"
+          export LETTER_RESOURCE_DIR="$PWD/dist/letter-aligner/_internal"
+          ./dist/letter-aligner/letter-aligner --port 18765 --no-browser --no-addon > /tmp/launcher.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18765/api/status > /tmp/status.json; then break; fi
+            sleep 1
+          done
+          cat /tmp/status.json
+          python - <<'PY'
+          import json
+          s = json.load(open('/tmp/status.json'))
+          assert s['model_exists'] is True, s
+          PY
+          kill $PID || true
+          wait $PID || true
+          echo '--- launcher log ---'
+          cat /tmp/launcher.log
+
+      - name: Package tar.gz and .run
+        run: |
+          V="${{ inputs.version }}"
+          mkdir -p release
+          tar -C dist -czf "release/LetterAligner-${V}-linux-x86_64.tar.gz" letter-aligner
+          bash packaging/linux/make_run.sh dist/letter-aligner "$V" "release/LetterAligner-Setup-${V}-linux-x86_64.run"
+          ls -lh release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows bundle + installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[build]"
+
+      - name: Download static ffmpeg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ffmpeg-dl | Out-Null
+          Invoke-WebRequest -Uri "$env:FFMPEG_WIN_URL" -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-dl -Force
+          $ff = Get-ChildItem ffmpeg-dl -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $ff) { throw "ffmpeg.exe not found in archive" }
+          & $ff.FullName -version | Select-Object -First 1
+          $ff.FullName | Out-File -FilePath ffmpeg-path.txt -Encoding ascii
+
+      - name: Build standalone bundle (PyInstaller)
+        run: pyinstaller --noconfirm --clean packaging/letter-aligner.spec
+
+      - name: Add bundled ffmpeg
+        shell: pwsh
+        run: |
+          $ff = Get-Content ffmpeg-path.txt -Raw
+          $ff = $ff.Trim()
+          $bin = "dist\letter-aligner\_internal\bin"
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          Copy-Item $ff "$bin\ffmpeg.exe"
+          $lic = Get-ChildItem (Split-Path $ff) -Filter "LICENSE*" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $lic) { $lic = Get-ChildItem ffmpeg-dl -Recurse -Filter "LICENSE*" | Select-Object -First 1 }
+          if ($lic) { Copy-Item $lic.FullName "$bin\FFMPEG-LICENSE.txt" }
+          Get-ChildItem $bin | Format-Table Name, Length
+
+      - name: Smoke test frozen bundle
+        shell: pwsh
+        run: |
+          & .\dist\letter-aligner\letter-aligner.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "launcher --version failed" }
+          $env:LETTER_DATA_DIR = Join-Path $env:RUNNER_TEMP "letter-data"
+          $env:LETTER_RESOURCE_DIR = Join-Path $PWD "dist\letter-aligner\_internal"
+          $log = Join-Path $env:RUNNER_TEMP "launcher.log"
+          $p = Start-Process -FilePath "dist\letter-aligner\letter-aligner.exe" -ArgumentList "--port","18765","--no-browser","--no-addon" -PassThru -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try {
+              $s = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/status" -TimeoutSec 3
+              if ($s.model_exists -eq $true) { $ok = $true; break }
+            } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $ok) {
+            Get-Content $log -ErrorAction SilentlyContinue
+            Get-Content "$log.err" -ErrorAction SilentlyContinue
+            throw "frozen server did not start"
+          }
+          $s | ConvertTo-Json -Depth 5
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            $found = Get-ChildItem "${env:ProgramFiles(x86)}","$env:ProgramFiles" -Recurse -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) {
+              winget install --id JRSoftware.InnoSetup -e --silent --accept-source-agreements --accept-package-agreements
+            }
+          }
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}","$env:ProgramFiles" -Recurse -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if (-not $iscc -or -not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          $iscc | Out-File -FilePath iscc-path.txt -Encoding ascii
+          Write-Host "Using ISCC: $iscc"
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-Content iscc-path.txt -Raw).Trim()
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
+          New-Item -ItemType Directory -Force release | Out-Null
+          & $iscc "/DAppVersion=${{ inputs.version }}" "/DSourceDir=$PWD\dist\letter-aligner" "/DOutputDir=$PWD\release" "packaging\windows\LetterAligner.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem release | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [linux, windows]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd release
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* \
+              --target "$GITHUB_SHA" \
+              --title "Letter Aligner ${VERSION}" \
+              --notes-file packaging/release-notes.md
+          fi
+          gh release view "$TAG" --json url,assets --jq '{url: .url, assets: [.assets[].name]}'
